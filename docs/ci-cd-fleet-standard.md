@@ -178,7 +178,7 @@ because that was where a finding happened to be reported.
 
 | Pattern | Repos | Runner | Auth |
 |---|---|---|---|
-| **Azure Functions** | `internal-apps-azure-functions-api`, `sponsored-projects-portal-azure-functions-api`, `rpa-plaid-webhook-gateway` | `[self-hosted, rpa-ci, azure-functions]` | `rpa-ci-deploy` managed identity |
+| **Azure Functions** | `internal-apps-azure-functions-api`, `sponsored-projects-portal-azure-functions-api`, `rpa-plaid-webhook-gateway` | `[self-hosted, rpa-ci, azure-functions]` | per-repo OIDC federated credential |
 | **Static Web App** | `internal-apps-azure-swa`, `sponsored-projects-portal-azure-swa` | `ubuntu-latest` | deployment token |
 | **VM self-update** | `datagate` | `self-hosted` | none — git on its own VM |
 
@@ -186,11 +186,12 @@ because that was where a finding happened to be reported.
 public, so there is no network reason to be inside the VNet. More importantly it would
 not consolidate anything: Static Web Apps has no RBAC deploy path, only
 `deploymentAuthPolicy: DeploymentToken` (which Microsoft recommends) or `GitHub`, which
-authenticates with the *workflow's GitHub OIDC token* — not an Entra identity. So moving
-them would mean three auth mechanisms instead of two, `rpa-ci-deploy` still unused, the
-`azure-deploy` runner group widened to two more repos for no benefit, Docker required on
-the CI runner (the SWA action is a container action), and five deploys queueing on one
-runner. Switching `deploymentAuthPolicy` is also close to a one-way door — there are
+authenticates with the *workflow's GitHub OIDC token* — which is NOT the same thing as
+the Functions pattern's OIDC, because there is no Entra identity and no RBAC behind it;
+it is still SWA's own deployment authorization, just keyed differently. So moving them
+would mean three auth mechanisms instead of two, the `azure-deploy` runner group widened
+to two more repos for no benefit, Docker required on the CI runner (the SWA action is a
+container action), and five deploys queueing on one runner. Switching `deploymentAuthPolicy` is also close to a one-way door — there are
 documented cases of being unable to switch back without a `repositoryToken`. Keep the
 deployment token and rotate it.
 
@@ -215,19 +216,39 @@ drift signal — either all three get it or none do.
    `azure-deploy`, restricted to these three repos, to the path
    `.github/workflows/deploy.yml`, and to `refs/heads/main`, all enforced by GitHub. Keep
    the file at that exact path: a rename is refused the runner.
-3. `permissions: contents: read` at workflow level, nothing more. No `id-token: write` —
-   that belongs only to an OIDC login, and none of these use one any more.
+3. `permissions:` is `contents: read` plus `id-token: write` at workflow level, and
+   nothing more. The id-token permission is what lets the job request a GitHub OIDC
+   token; it grants nothing in the repository.
 4. `concurrency: {group: deploy, cancel-in-progress: false}` and `timeout-minutes: 20`.
-5. `env:` holds `APP_NAME`, `RESOURCE_GROUP` and `SUBSCRIPTION`. Never inline those in a
-   step — that is how `internal-apps` ended up differing from the other two for weeks.
-6. Auth is two steps: `az login --identity --client-id <rpa-ci-deploy>` then
-   `az account set --subscription "$SUBSCRIPTION"`. The `--client-id` is required, not
-   cosmetic: a runner carrying more than one identity makes a bare `--identity`
-   ambiguous. Managed-identity login selects no subscription, hence the second step.
-7. `rpa-ci-deploy` holds **Website Contributor and nothing else** on each Function App.
-   That is sufficient because `config-zip` publishes through the Kudu/SCM endpoint and
-   never writes to the deploy storage container. Do not add a storage role; the ones the
-   previous identities carried were vestigial and were revoked.
+5. `env:` holds `APP_NAME`, `RESOURCE_GROUP`, `SUBSCRIPTION`, `CLIENT_ID` and
+   `TENANT_ID`. Never inline those in a step — that is how `internal-apps` ended up
+   differing from the other two for weeks. None of them is a secret; they are
+   identifiers, and putting them in repo secrets buys nothing while hiding them from
+   review.
+6. Auth is ONE step: `azure/login` with the client, tenant and subscription ids. It also
+   selects the subscription, so there is no separate `az account set`.
+7. **Each repo authenticates as its OWN user-assigned identity**, via a federated
+   credential whose subject is `repo:rockpa/<repo>:ref:refs/heads/main`. Each holds
+   **Website Contributor and nothing else** on its own Function App — sufficient because
+   `config-zip` publishes through the Kudu/SCM endpoint and never writes to the deploy
+   storage container. Do not add a storage role.
+
+   **None of these identities may be attached to the runner VM**, and this is the whole
+   point rather than a detail. These deploys briefly shared one VM-attached identity
+   (`rpa-ci-deploy`) holding Website Contributor on all three apps. Azure's security
+   boundary for a managed identity is the HOST: per Microsoft, "all code/scripts running
+   on a virtual machine can request and retrieve tokens for any managed identities
+   available on it." Because `rpa-ci-runner-01` is shared by all three repos, any job on
+   it could mint that identity and deploy to the other two apps (Aikido 2026-10-22).
+   Note what does NOT fix this: giving each app its own identity but still attaching them
+   to the runner, since all of them would then be "available on" that VM. A federated
+   credential is issued to the *workflow*, matched on its repo and ref, so a sibling
+   repo cannot obtain it.
+
+   Residual risk, recorded honestly: the runner is still shared, so a persistent
+   compromise of that host could capture a later job's OIDC token from its environment.
+   Closing that needs ephemeral runners. OIDC removes the primitive that needs no
+   persistence at all — a single request to the instance metadata endpoint.
 8. Same action SHAs as the rest of the fleet (see the pinning rule above), and a
    `.github/actionlint.yaml` byte-identical across the three.
 
