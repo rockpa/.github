@@ -117,11 +117,17 @@ the exact release tarball and refuses to run unless its sha256 matches the pinne
 no `curl | bash` of a moving script. To bump: change `ACTIONLINT_VERSION` and
 `ACTIONLINT_SHA256` together (the hash is in the release's `checksums.txt`).
 
-The two repos whose deploy uses CUSTOM self-hosted runner labels
-(`internal-apps-azure-functions-api` and `sponsored-projects-portal-azure-functions-api`,
-`runs-on: [self-hosted, rpa-edw, azure-functions]`) carry a `.github/actionlint.yaml`
-declaring those labels so actionlint doesn't flag them. datagate uses the built-in
-`self-hosted` label only, which actionlint accepts with no config.
+The three Function repos — `internal-apps-azure-functions-api`,
+`sponsored-projects-portal-azure-functions-api` and `rpa-plaid-webhook-gateway` —
+deploy with `runs-on: [self-hosted, rpa-ci, azure-functions]`, so each carries a
+`.github/actionlint.yaml` declaring those labels. That file is **byte-identical in all
+three**; keep it that way. datagate uses the built-in `self-hosted` label only, which
+actionlint accepts with no config.
+
+Keep the label list to exactly what the deploy uses. An `rpa-edw` entry for the datagate
+VM's runner lingered in two of those files until 2026-10-22, months after no workflow
+referenced it — a dead allowlist entry is the kind of thing nobody notices until someone
+assumes it means something.
 
 **Before making it required:** it has been run against every repo and is clean, but run it
 once on each repo's default branch first (the rule set can only require a context it has
@@ -159,6 +165,81 @@ the bypass list, or they get stuck too.
 template edit can't silently break it), and now **skips fork and Dependabot PRs** (their
 token is read-only, so it could only 403 there). It's not a required check, so it never
 blocks a merge.
+
+---
+
+## Deploy invariants
+
+Six repos deploy. They fall into **three patterns**, and three is the right number —
+each is forced by how its target is reachable, not by history. Before changing any
+`deploy.yml`, work out which pattern it is, then change **every repo in that pattern
+together**. The drift this section exists to stop came entirely from fixing one repo
+because that was where a finding happened to be reported.
+
+| Pattern | Repos | Runner | Auth |
+|---|---|---|---|
+| **Azure Functions** | `internal-apps-azure-functions-api`, `sponsored-projects-portal-azure-functions-api`, `rpa-plaid-webhook-gateway` | `[self-hosted, rpa-ci, azure-functions]` | `rpa-ci-deploy` managed identity |
+| **Static Web App** | `internal-apps-azure-swa`, `sponsored-projects-portal-azure-swa` | `ubuntu-latest` | deployment token |
+| **VM self-update** | `datagate` | `self-hosted` | none — git on its own VM |
+
+**Why the SWAs do NOT move to the Functions pattern.** Their deployment endpoint is
+public, so there is no network reason to be inside the VNet. More importantly it would
+not consolidate anything: Static Web Apps has no RBAC deploy path, only
+`deploymentAuthPolicy: DeploymentToken` (which Microsoft recommends) or `GitHub`, which
+authenticates with the *workflow's GitHub OIDC token* — not an Entra identity. So moving
+them would mean three auth mechanisms instead of two, `rpa-ci-deploy` still unused, the
+`azure-deploy` runner group widened to two more repos for no benefit, Docker required on
+the CI runner (the SWA action is a container action), and five deploys queueing on one
+runner. Switching `deploymentAuthPolicy` is also close to a one-way door — there are
+documented cases of being unable to switch back without a `repositoryToken`. Keep the
+deployment token and rotate it.
+
+**Why datagate's deploy does NOT move.** It is not an Azure deploy. It `cd`s into
+`/home/datagate_service_user/datagate` on the VM, does `git reset --hard origin/main`,
+and pushes rollback tags. It runs as that service user on that VM and could not work
+anywhere else. Its runner is repo-scoped (`runner_repo: rockpa/datagate` in
+`ansible/vars/runners.yml`), so the bare `self-hosted` label cannot accidentally match
+another machine. It declares `permissions: contents: write` at **job** level, which is
+correct and satisfies CodeQL — do not "fix" it to workflow level.
+
+### The Functions pattern, exactly
+
+The three files are **identical except for the three `env:` values**. If you find
+yourself writing something into one of them that the other two don't have, that is the
+drift signal — either all three get it or none do.
+
+1. `on: push: branches: [main]` plus `workflow_dispatch`.
+2. A job-level `if: github.ref == 'refs/heads/main'`. This is **defence in depth, not the
+   control** — `workflow_dispatch` runs the definition from the ref it was dispatched
+   against, so a branch could delete the line. The actual control is the org runner group
+   `azure-deploy`, restricted to these three repos, to the path
+   `.github/workflows/deploy.yml`, and to `refs/heads/main`, all enforced by GitHub. Keep
+   the file at that exact path: a rename is refused the runner.
+3. `permissions: contents: read` at workflow level, nothing more. No `id-token: write` —
+   that belongs only to an OIDC login, and none of these use one any more.
+4. `concurrency: {group: deploy, cancel-in-progress: false}` and `timeout-minutes: 20`.
+5. `env:` holds `APP_NAME`, `RESOURCE_GROUP` and `SUBSCRIPTION`. Never inline those in a
+   step — that is how `internal-apps` ended up differing from the other two for weeks.
+6. Auth is two steps: `az login --identity --client-id <rpa-ci-deploy>` then
+   `az account set --subscription "$SUBSCRIPTION"`. The `--client-id` is required, not
+   cosmetic: a runner carrying more than one identity makes a bare `--identity`
+   ambiguous. Managed-identity login selects no subscription, hence the second step.
+7. `rpa-ci-deploy` holds **Website Contributor and nothing else** on each Function App.
+   That is sufficient because `config-zip` publishes through the Kudu/SCM endpoint and
+   never writes to the deploy storage container. Do not add a storage role; the ones the
+   previous identities carried were vestigial and were revoked.
+8. Same action SHAs as the rest of the fleet (see the pinning rule above), and a
+   `.github/actionlint.yaml` byte-identical across the three.
+
+### Pin hygiene
+
+Pin to a SHA **and keep the `# vX.Y.Z` comment truthful**. The comment drifted
+independently of the pins: on 2026-10-22 the same `actions/checkout` SHA was commented
+`# v4` in one repo, `# v7` in another and `# v7.0.1` in a third, so the comment could not
+be used to tell what was pinned. Resolve the tag against the upstream repo's tag list
+rather than copying a neighbour's comment, and when bumping a pin, bump it in every repo
+in the same pass — two repos sat a full major behind on checkout, setup-python *and* the
+Sonar action until that date.
 
 ---
 
