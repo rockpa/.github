@@ -266,11 +266,13 @@ Sonar action until that date.
 
 ## Enforcement — the org rule set (and how not to lock yourself out)
 
-One org-level rule set on `main`, **scoped to the repos you own** (not "all repositories" —
-that would also gate the untouchable `azure-pulumi` infra repos, the repos with no
-workflows at all: `rpa-database-reference`, `teams-app-manifests`, and `sipa` which has
-`actionlint` + `pr-autofill` but **no CI job** — so require `actionlint` on sipa, not `CI`
-or the reviewers). Match the required checks to what each repo actually produces.
+Org-level rule sets on `main`, **targeted by the `tier` repository property** rather than by a
+list of repositories, so a newly classified repo picks up the right gates without anyone
+editing a rule set. Two tiers carry gates: `code` and `infrastructure` (see below). Repos with
+no workflows at all — `rpa-database-reference`, `teams-app-manifests` — are classified
+`reference` and carry none. `sipa` has `actionlint` + `pr-autofill` but **no CI job**, so
+require `actionlint` on sipa, not `CI` or the reviewers. Match the required checks to what each
+repo actually produces.
 
 Rules:
 - **Require status checks:** `CI` (tests), `SonarCloud Code Analysis` (Sonar gate — per repo,
@@ -298,6 +300,74 @@ Rules:
 **Rollout:** create the rule set scoped to ONE repo first (Team plans may not have the
 non-enforcing "Evaluate" mode), confirm the check contexts resolve, then widen the targeting.
 
+### The infrastructure tier
+
+`rulesets/infra-required.json` holds the infra repos to the same standard as the code repos: a
+pull request, one approving review, and the checks those repos actually produce. It covers the
+four repos that `rulesets/classify-infra.json` marks `tier=infrastructure` — the three
+`azure-pulumi-orchestration-*` repos and `.github` itself.
+
+Why this matters more than it looks: the datagate and AI VMs pull those repos daily and run
+their Ansible. A direct push to `main` reaches production without anyone reading it, and until
+this ruleset existed, anyone with write access could make one.
+
+Required checks, and only these three:
+
+- `actionlint`
+- `Analyze (actions)` — CodeQL default setup
+- `Aikido Security: check code` — the Aikido PR app is installed org-wide
+
+`CI` is deliberately not required: the infra repos have no test suite, and their real pre-merge
+check is a Pulumi preview, which needs private network access GitHub does not have.
+
+`Analyze (python)` is left out for a narrower reason than it first appears. The three
+`azure-pulumi-orchestration-*` repos *do* produce it — their CodeQL default setup covers
+`actions` and `python`. `.github` produces only `actions`. One ruleset covers all four, so
+requiring the python check would wedge `.github` permanently.
+
+**Prerequisite, and it is absolute:** `.github/workflows/actionlint.yml` must be on each infra
+repo's `main` before the ruleset is applied. Without it the check never reports and no infra PR
+can ever merge. Confirmed present on all three `azure-pulumi-orchestration-*` repos on
+2026-11-26.
+
+Applying it, once that is true:
+
+```bash
+gh api -X POST orgs/rockpa/rulesets --input rulesets/infra-required.json
+```
+
+Then confirm the rules resolve —
+`gh api repos/rockpa/azure-pulumi-orchestration-data-systems/rules/branches/main` — and open a
+trivial PR on one infra repo to watch the three checks report and the approval be demanded.
+
+### The live rule sets and the files that describe them
+
+| Live rule set | Targeted by | File |
+|---|---|---|
+| PR required (23781696) | `tier=code` | `rulesets/pr-required.json` |
+| Checks required (23781697) | `tier=code` | `rulesets/checks-required.json` |
+| Approval Required (25512400) | seven repositories, by numeric ID | `rulesets/approval-required.json` |
+| Infrastructure required | `tier=infrastructure` | `rulesets/infra-required.json` |
+| RPA Default Repository Policy (20890577) | repository-level target, not branches | none |
+
+`Approval Required` had no file in this repo until 2026-11-26, so the checked-in rule sets did
+not describe what was live. It was exported with `gh api orgs/rockpa/rulesets/25512400`. Two
+things about it are worth knowing before anyone reasons from the other files:
+
+- It targets seven repositories by numeric ID — datagate, internal-apps-azure-functions-api,
+  internal-apps-azure-swa, rpa-plaid-webhook-gateway,
+  sponsored-projects-portal-azure-functions-api, sponsored-projects-portal-azure-swa and
+  citizen-developer-console — not the `tier` property the others use. A newly classified code
+  repo therefore does **not** pick it up.
+- It requires one approval, code-owner review and thread resolution, and adds a `code_quality`
+  rule. `PR required` asks for no approvals. Both apply to those seven repos, and the binding
+  answer is the stricter one, which is why a datagate PR needs a review even though
+  `pr-required.json` says zero.
+
+The exported file is the live content with one change: a GET returns the `OrganizationAdmin`
+bypass actor as `actor_id: null`, which a POST will not accept, so the file carries
+`actor_id: 1` like the other three.
+
 ---
 
 ## Growth and scale (do when the team actually arrives)
@@ -317,16 +387,24 @@ non-enforcing "Evaluate" mode), confirm the check contexts resolve, then widen t
 
 ---
 
-## The infra-repo landmine (hand this to the infra owner)
+## The infra-repo docs pin — resolved
 
-The three `azure-pulumi-orchestration-*` repos still pin the old shared docs workflow at
-`nightly-docs.yml@<old SHA>`. This is now **de-risked from the owned side**: a thin
-compatibility shim was restored on the default branch
-(`rockpa/.github/.github/workflows/nightly-docs.yml`) that simply calls `weekly-docs.yml`.
-So the old path resolves at every future SHA — a forward Dependabot bump on those repos no
-longer 404s — and their current old-SHA pin also still works. The fleet did this without
-touching the infra repos. Belt-and-suspenders, the infra owner may still exclude the
-reusable-workflow ref from their Dependabot or migrate the caller to `weekly-docs.yml`.
+This was a landmine and is not one any more. The three `azure-pulumi-orchestration-*` repos
+once pinned a retired shared docs workflow, `nightly-docs.yml@<old SHA>`, so a forward
+Dependabot bump would have 404'd. They now call the current reusable directly, all three
+identically:
+
+```yaml
+uses: rockpa/.github/.github/workflows/weekly-docs.yml@055ed27db693b19a9d6f5d3091da1f93706ca29f
+```
+
+That is the same SHA datagate pins (`datagate/.github/workflows/weekly-docs.yml:27`), so the
+whole fleet is on one. Verified against all three infra repos on 2026-11-26.
+
+The compatibility shim at `rockpa/.github/.github/workflows/nightly-docs.yml` is what made the
+transition safe. No workflow in the organisation calls it now — an org-wide code search for
+`nightly-docs.yml` returns only prose mentions in five README and docs files, plus the shim
+itself — so removing it is safe whenever anyone wants the tidier tree.
 
 ---
 
@@ -339,8 +417,11 @@ reusable-workflow ref from their Dependabot or migrate the caller to `weekly-doc
    setup, Aikido app).
 3. actionlint install is checksum-pinned and the repos are clean — run it once per repo.
 4. Fix the docs-PR token (or exempt `auto-docs/*`); handle `dependabot/*`.
-5. Turn the rule set on, scoped to owned repos, required approvals = 1 (two devs review each
-   other; the projects repo already does this). Approval policy can also stay per-repo if you
-   prefer — the ruleset's main job is the uniform required CHECKS; the two aggregate fine.
-6. Add `CODEOWNERS` and move to the feature-branch flow as the team grows.
-7. Merge queue and any auto-merge last.
+5. Turn the rule sets on, targeted by the `tier` property, required approvals = 1 (two devs
+   review each other). The rule sets' main job is the uniform required CHECKS; where more than
+   one applies to a repo they aggregate, and the stricter answer binds.
+6. Apply `rulesets/infra-required.json` for the infrastructure tier, but only once
+   `.github/workflows/actionlint.yml` is on each infra repo's `main` — see
+   [The infrastructure tier](#the-infrastructure-tier).
+7. Add `CODEOWNERS` and move to the feature-branch flow as the team grows.
+8. Merge queue and any auto-merge last.
