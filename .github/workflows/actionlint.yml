@@ -19,10 +19,26 @@
 # ACTIONLINT_SHA256 together (the sha256 is in the release's checksums.txt) — a
 # normal reviewed PR, never a silent change.
 #
-# CANONICAL COPY: rockpa/.github/.github/workflows/actionlint.yml (this file) is the
-# fleet source of truth, also published as a workflow-template. Every repo carries
-# its OWN copy so the gate has no cross-repo single point of failure. Keep the job
-# id `actionlint` in every copy so the required-check context is identical fleet-wide.
+# CANONICAL COPY: rockpa/rpa-ci-reference/.github/workflows/actionlint.yml is the
+# fleet source of truth. The same file is republished unchanged as the org workflow
+# template at rockpa/.github/workflow-templates/actionlint.yml, because GitHub reads
+# workflow templates ONLY from a repo named `.github`.
+#
+# This is NOT a reusable workflow and nothing calls it across repos. Every repo
+# carries its own copy so the merge gate has no cross-repo single point of failure.
+# Keep the job id `actionlint` in every copy, so the required-check context is
+# identical fleet-wide, and change this comment in EVERY copy at once or they drift.
+#
+# The designation moved out of rockpa/.github on 2026-11-27, alongside
+# weekly-docs.yml. That repo is tier=reference and carries no rule set, because
+# pull requests are disabled on it and no tier can gate what cannot take a PR --
+# so nothing authoritative should live there. The workflow template still has to.
+# The residual risk is bounded: a tampered template affects only workflows someone
+# newly creates from it, and cannot alter an existing gate in any repo.
+#
+# Three copies differ in the BODY on purpose, and those differences are not drift:
+# administrative hardens the curl (--proto/--tlsv1.2, Sonar S6506), and
+# gift-acknowledgement-letter-splitter omits `persist-credentials: false`.
 name: actionlint
 
 on:
