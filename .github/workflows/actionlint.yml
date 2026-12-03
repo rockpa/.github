@@ -29,8 +29,8 @@
 # Keep the job id `actionlint` in every copy, so the required-check context is
 # identical fleet-wide, and change this comment in EVERY copy at once or they drift.
 #
-# The designation moved out of rockpa/.github on 2026-11-27, alongside
-# weekly-docs.yml. That repo is tier=reference and carries no rule set, because
+# The designation moved out of rockpa/.github on 2026-11-27. That repo is
+# tier=reference and carries no rule set, because
 # pull requests are disabled on it and no tier can gate what cannot take a PR --
 # so nothing authoritative should live there. The workflow template still has to.
 # The residual risk is bounded: a tampered template affects only workflows someone

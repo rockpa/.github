@@ -22,24 +22,23 @@ required-check name fleet-wide.
 
 ## Everything else lives in `rpa-ci-reference`
 
-The CI/CD standards, the GitHub rule-set files, the findings-sweep script, the
-pre-push test hook and the fleet's shared reusable workflow all live in
+The CI/CD standards, the GitHub rule-set files, the findings-sweep script and the
+pre-push test hook all live in
 **[`rockpa/rpa-ci-reference`](https://github.com/rockpa/rpa-ci-reference)**, a
 private repository. Go there for:
 
 - the CI/CD fleet standard and architecture,
 - the rule-set definitions and what each repository tier means,
 - `scripts/findings-sweep.sh`,
-- `.githooks/pre-push`,
-- `weekly-docs.yml`, the shared documentation-refresh workflow, and the caller
-  file to copy — see `docs/reusable-workflows.md` there.
+- `.githooks/pre-push`.
 
-Two separate reasons they are not here. The documents describe the fleet's
-runners, identities and known weaknesses in detail that should not be public. And
-a reusable workflow runs with its **caller's** permissions, so whoever can push
-to the repo hosting one can reach every repo that calls it — which means the host
-needs a reviewed pull request on its default branch, and pull requests are
-disabled on this repository.
+They are not here because those documents describe the fleet's runners,
+identities and known weaknesses in detail that should not be public.
+
+The fleet has no reusable workflows. Every repository carries its own copy of
+every workflow it runs, so nothing one repository does is controlled by a file in
+another. The last reusable was the weekly documentation agent, removed
+2026-11-30.
 
 ---
 
